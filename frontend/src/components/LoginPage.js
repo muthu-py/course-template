@@ -67,9 +67,10 @@ const LoginPage = () => {
       const { role, user, redirectUrl } = response.data;
       setSuccess(`Login successful! Welcome ${user.name}. Role: ${role}`);
       
-      // Store user info in localStorage for session management
+      // Store user info and token in localStorage for session management
       localStorage.setItem('user', JSON.stringify(user));
       localStorage.setItem('role', role);
+      localStorage.setItem('token', response.data.token);
       
       // Redirect to the URL provided by the server
       setTimeout(() => {

@@ -39,6 +39,50 @@ const sampleUsers = [
     email: 'bob@example.com',
     password: 'password789',
     role: 'user'
+  },
+  // Teachers for mentor assignment
+  {
+    name: 'Alice Johnson',
+    email: 'alice.teacher@example.com',
+    password: 'teacher123',
+    role: 'teacher'
+  },
+  {
+    name: 'David Wilson',
+    email: 'david.wilson@example.com',
+    password: 'teacher456',
+    role: 'teacher'
+  },
+  {
+    name: 'Sarah Brown',
+    email: 'sarah.brown@example.com',
+    password: 'teacher789',
+    role: 'teacher'
+  },
+  // Students for student assignment
+  {
+    name: 'Mike Davis',
+    email: 'mike.davis@example.com',
+    password: 'student123',
+    role: 'student'
+  },
+  {
+    name: 'Lisa Garcia',
+    email: 'lisa.garcia@example.com',
+    password: 'student456',
+    role: 'student'
+  },
+  {
+    name: 'Tom Anderson',
+    email: 'tom.anderson@example.com',
+    password: 'student789',
+    role: 'student'
+  },
+  {
+    name: 'Emma Taylor',
+    email: 'emma.taylor@example.com',
+    password: 'student101',
+    role: 'student'
   }
 ];
 
