@@ -77,10 +77,77 @@ const courseSchema = new mongoose.Schema({
     created_at: { type: Date, default: Date.now },
     updated_at: { type: Date, default: Date.now }
   }, { collection: 'courses' });
+
+// Assignment Schema
+const assignmentSchema = new mongoose.Schema({
+    title: { type: String, required: true },
+    description: { type: String, required: true },
+    type: { type: String, enum: ['assignment', 'quiz'], required: true },
+    course: { type: mongoose.Schema.Types.ObjectId, ref: 'Course', required: true },
+    teacher: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    due_date: { type: Date, required: true },
+    max_marks: { type: Number, required: true },
+    instructions: { type: String, default: '' },
+    attachments: [{ 
+      filename: String, 
+      originalName: String, 
+      path: String, 
+      size: Number 
+    }],
+    is_active: { type: Boolean, default: true },
+    created_at: { type: Date, default: Date.now },
+    updated_at: { type: Date, default: Date.now }
+  }, { collection: 'assignments' });
+
+// Submission Schema
+const submissionSchema = new mongoose.Schema({
+    assignment: { type: mongoose.Schema.Types.ObjectId, ref: 'Assignment', required: true },
+    student: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    course: { type: mongoose.Schema.Types.ObjectId, ref: 'Course', required: true },
+    content: { type: String, required: true },
+    attachments: [{ 
+      filename: String, 
+      originalName: String, 
+      path: String, 
+      size: Number 
+    }],
+    submitted_at: { type: Date, default: Date.now },
+    grade: { type: Number, default: null },
+    feedback: { type: String, default: '' },
+    graded_by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    graded_at: { type: Date, default: null },
+    is_late: { type: Boolean, default: false }
+  }, { collection: 'submissions' });
+
+// Attendance Schema
+const attendanceSchema = new mongoose.Schema({
+    course: { type: mongoose.Schema.Types.ObjectId, ref: 'Course', required: true },
+    student: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    teacher: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    date: { type: Date, required: true },
+    status: { type: String, enum: ['present', 'absent', 'late'], required: true },
+    notes: { type: String, default: '' },
+    created_at: { type: Date, default: Date.now }
+  }, { collection: 'attendance' });
+
+// Grade Schema (for leaderboard)
+const gradeSchema = new mongoose.Schema({
+    student: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    course: { type: mongoose.Schema.Types.ObjectId, ref: 'Course', required: true },
+    assignment: { type: mongoose.Schema.Types.ObjectId, ref: 'Assignment', required: true },
+    marks_obtained: { type: Number, required: true },
+    max_marks: { type: Number, required: true },
+    percentage: { type: Number, required: true },
+    graded_at: { type: Date, default: Date.now }
+  }, { collection: 'grades' });
   
   // Define the Models
 const User = mongoose.model('User', userSchema);
 const Course = mongoose.model('Course', courseSchema);
+const Assignment = mongoose.model('Assignment', assignmentSchema);
+const Submission = mongoose.model('Submission', submissionSchema);
+const Attendance = mongoose.model('Attendance', attendanceSchema);
+const Grade = mongoose.model('Grade', gradeSchema);
 
 // Middleware for admin token verification
 const verifyAdminToken = (req, res, next) => {
@@ -99,6 +166,35 @@ const verifyAdminToken = (req, res, next) => {
     if (decoded.role !== 'A') {
       return res.status(403).json({ 
         error: 'Access denied. Admin privileges required.' 
+      });
+    }
+    
+    req.user = decoded;
+    next();
+  } catch (error) {
+    res.status(401).json({ 
+      error: 'Invalid token.' 
+    });
+  }
+};
+
+// Middleware for teacher token verification
+const verifyTeacherToken = (req, res, next) => {
+  const token = req.header('Authorization')?.replace('Bearer ', '');
+  
+  if (!token) {
+    return res.status(401).json({ 
+      error: 'Access denied. No token provided.' 
+    });
+  }
+
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    
+    // Check if the user is a teacher
+    if (decoded.role !== 'T') {
+      return res.status(403).json({ 
+        error: 'Access denied. Teacher privileges required.' 
       });
     }
     
@@ -608,6 +704,556 @@ app.delete('/api/courses/:id', verifyAdminToken, async (req, res) => {
   } catch (error) {
     console.error('Error deleting course:', error);
     res.status(500).json({ error: 'Failed to delete course' });
+  }
+});
+
+// ========== TEACHER API ENDPOINTS ==========
+
+// Get courses that a teacher is mentoring
+app.get('/api/teacher/courses', verifyTeacherToken, async (req, res) => {
+  try {
+    const teacherId = req.user.userId;
+    
+    const courses = await Course.find({ mentor: teacherId })
+      .populate('students', 'name email')
+      .populate('mentor', 'name email')
+      .sort({ created_at: -1 });
+    
+    res.json(courses);
+  } catch (error) {
+    console.error('Error fetching teacher courses:', error);
+    res.status(500).json({ error: 'Failed to fetch teacher courses' });
+  }
+});
+
+// Get students for a specific course (teacher can only see students in their courses)
+app.get('/api/teacher/courses/:courseId/students', verifyTeacherToken, async (req, res) => {
+  try {
+    const courseId = req.params.courseId;
+    const teacherId = req.user.userId;
+    
+    // Verify teacher is mentoring this course
+    const course = await Course.findOne({ 
+      _id: courseId, 
+      mentor: teacherId 
+    }).populate('students', 'name email role');
+    
+    if (!course) {
+      return res.status(404).json({ error: 'Course not found or you are not mentoring this course' });
+    }
+    
+    res.json({
+      course: {
+        _id: course._id,
+        course_name: course.course_name
+      },
+      students: course.students
+    });
+  } catch (error) {
+    console.error('Error fetching course students:', error);
+    res.status(500).json({ error: 'Failed to fetch course students' });
+  }
+});
+
+// Add students to a course (teacher can only add to courses they mentor)
+app.post('/api/teacher/courses/:courseId/students', verifyTeacherToken, async (req, res) => {
+  try {
+    const courseId = req.params.courseId;
+    const teacherId = req.user.userId;
+    const { studentIds } = req.body;
+    
+    if (!studentIds || !Array.isArray(studentIds) || studentIds.length === 0) {
+      return res.status(400).json({ error: 'Student IDs array is required' });
+    }
+    
+    // Verify teacher is mentoring this course
+    const course = await Course.findOne({ 
+      _id: courseId, 
+      mentor: teacherId 
+    });
+    
+    if (!course) {
+      return res.status(404).json({ error: 'Course not found or you are not mentoring this course' });
+    }
+    
+    // Verify all student IDs exist and are students
+    const students = await User.find({ 
+      _id: { $in: studentIds },
+      role: 'student'
+    });
+    
+    if (students.length !== studentIds.length) {
+      return res.status(400).json({ error: 'Some student IDs are invalid or not students' });
+    }
+    
+    // Add students to course (avoid duplicates)
+    const existingStudentIds = course.students.map(id => id.toString());
+    const newStudentIds = studentIds.filter(id => !existingStudentIds.includes(id));
+    
+    if (newStudentIds.length === 0) {
+      return res.status(400).json({ error: 'All students are already enrolled in this course' });
+    }
+    
+    course.students = [...course.students, ...newStudentIds];
+    course.updated_at = new Date();
+    await course.save();
+    
+    // Get updated course with populated data
+    const updatedCourse = await Course.findById(courseId)
+      .populate('students', 'name email')
+      .populate('mentor', 'name email');
+    
+    res.json({
+      message: `Successfully added ${newStudentIds.length} student(s) to course`,
+      course: updatedCourse
+    });
+    
+  } catch (error) {
+    console.error('Error adding students to course:', error);
+    res.status(500).json({ error: 'Failed to add students to course' });
+  }
+});
+
+// Remove students from a course (teacher can only remove from courses they mentor)
+app.delete('/api/teacher/courses/:courseId/students', verifyTeacherToken, async (req, res) => {
+  try {
+    const courseId = req.params.courseId;
+    const teacherId = req.user.userId;
+    const { studentIds } = req.body;
+    
+    if (!studentIds || !Array.isArray(studentIds) || studentIds.length === 0) {
+      return res.status(400).json({ error: 'Student IDs array is required' });
+    }
+    
+    // Verify teacher is mentoring this course
+    const course = await Course.findOne({ 
+      _id: courseId, 
+      mentor: teacherId 
+    });
+    
+    if (!course) {
+      return res.status(404).json({ error: 'Course not found or you are not mentoring this course' });
+    }
+    
+    // Remove students from course
+    const originalCount = course.students.length;
+    course.students = course.students.filter(studentId => !studentIds.includes(studentId.toString()));
+    const removedCount = originalCount - course.students.length;
+    
+    course.updated_at = new Date();
+    await course.save();
+    
+    // Get updated course with populated data
+    const updatedCourse = await Course.findById(courseId)
+      .populate('students', 'name email')
+      .populate('mentor', 'name email');
+    
+    res.json({
+      message: `Successfully removed ${removedCount} student(s) from course`,
+      course: updatedCourse
+    });
+    
+  } catch (error) {
+    console.error('Error removing students from course:', error);
+    res.status(500).json({ error: 'Failed to remove students from course' });
+  }
+});
+
+// Search students by email (for teacher to find students to add)
+app.get('/api/teacher/students/search', verifyTeacherToken, async (req, res) => {
+  try {
+    const { email } = req.query;
+    
+    if (!email || email.length < 2) {
+      return res.json([]);
+    }
+    
+    const students = await User.find({ 
+      email: { $regex: email, $options: 'i' },
+      role: 'student'
+    })
+      .select('_id name email')
+      .limit(10);
+    
+    res.json(students);
+  } catch (error) {
+    console.error('Error searching students:', error);
+    res.status(500).json({ error: 'Failed to search students' });
+  }
+});
+
+// ========== ASSIGNMENT MANAGEMENT ==========
+
+// Get assignments for teacher's courses
+app.get('/api/teacher/assignments', verifyTeacherToken, async (req, res) => {
+  try {
+    const teacherId = req.user.userId;
+    const { courseId } = req.query;
+    
+    let query = { teacher: teacherId };
+    if (courseId) {
+      query.course = courseId;
+    }
+    
+    const assignments = await Assignment.find(query)
+      .populate('course', 'course_name')
+      .populate('teacher', 'name email')
+      .sort({ created_at: -1 });
+    
+    res.json(assignments);
+  } catch (error) {
+    console.error('Error fetching assignments:', error);
+    res.status(500).json({ error: 'Failed to fetch assignments' });
+  }
+});
+
+// Create new assignment
+app.post('/api/teacher/assignments', verifyTeacherToken, async (req, res) => {
+  try {
+    const teacherId = req.user.userId;
+    const { title, description, type, courseId, due_date, max_marks, instructions } = req.body;
+    
+    // Verify teacher is mentoring this course
+    const course = await Course.findOne({ 
+      _id: courseId, 
+      mentor: teacherId 
+    });
+    
+    if (!course) {
+      return res.status(404).json({ error: 'Course not found or you are not mentoring this course' });
+    }
+    
+    const assignment = new Assignment({
+      title,
+      description,
+      type,
+      course: courseId,
+      teacher: teacherId,
+      due_date: new Date(due_date),
+      max_marks: parseInt(max_marks),
+      instructions: instructions || ''
+    });
+    
+    const savedAssignment = await assignment.save();
+    const populatedAssignment = await Assignment.findById(savedAssignment._id)
+      .populate('course', 'course_name')
+      .populate('teacher', 'name email');
+    
+    res.status(201).json(populatedAssignment);
+  } catch (error) {
+    console.error('Error creating assignment:', error);
+    res.status(500).json({ error: 'Failed to create assignment' });
+  }
+});
+
+// Update assignment
+app.put('/api/teacher/assignments/:id', verifyTeacherToken, async (req, res) => {
+  try {
+    const teacherId = req.user.userId;
+    const assignmentId = req.params.id;
+    const { title, description, due_date, max_marks, instructions, is_active } = req.body;
+    
+    const assignment = await Assignment.findOne({ 
+      _id: assignmentId, 
+      teacher: teacherId 
+    });
+    
+    if (!assignment) {
+      return res.status(404).json({ error: 'Assignment not found or you are not the teacher' });
+    }
+    
+    const updateData = {};
+    if (title) updateData.title = title;
+    if (description) updateData.description = description;
+    if (due_date) updateData.due_date = new Date(due_date);
+    if (max_marks) updateData.max_marks = parseInt(max_marks);
+    if (instructions !== undefined) updateData.instructions = instructions;
+    if (is_active !== undefined) updateData.is_active = is_active;
+    updateData.updated_at = new Date();
+    
+    const updatedAssignment = await Assignment.findByIdAndUpdate(
+      assignmentId,
+      updateData,
+      { new: true, runValidators: true }
+    ).populate('course', 'course_name')
+     .populate('teacher', 'name email');
+    
+    res.json(updatedAssignment);
+  } catch (error) {
+    console.error('Error updating assignment:', error);
+    res.status(500).json({ error: 'Failed to update assignment' });
+  }
+});
+
+// Delete assignment
+app.delete('/api/teacher/assignments/:id', verifyTeacherToken, async (req, res) => {
+  try {
+    const teacherId = req.user.userId;
+    const assignmentId = req.params.id;
+    
+    const assignment = await Assignment.findOne({ 
+      _id: assignmentId, 
+      teacher: teacherId 
+    });
+    
+    if (!assignment) {
+      return res.status(404).json({ error: 'Assignment not found or you are not the teacher' });
+    }
+    
+    await Assignment.findByIdAndDelete(assignmentId);
+    res.json({ message: 'Assignment deleted successfully' });
+  } catch (error) {
+    console.error('Error deleting assignment:', error);
+    res.status(500).json({ error: 'Failed to delete assignment' });
+  }
+});
+
+// ========== SUBMISSION & GRADING ==========
+
+// Get submissions for an assignment
+app.get('/api/teacher/assignments/:assignmentId/submissions', verifyTeacherToken, async (req, res) => {
+  try {
+    const teacherId = req.user.userId;
+    const assignmentId = req.params.assignmentId;
+    
+    // Verify teacher owns this assignment
+    const assignment = await Assignment.findOne({ 
+      _id: assignmentId, 
+      teacher: teacherId 
+    });
+    
+    if (!assignment) {
+      return res.status(404).json({ error: 'Assignment not found or you are not the teacher' });
+    }
+    
+    const submissions = await Submission.find({ assignment: assignmentId })
+      .populate('student', 'name email')
+      .populate('assignment', 'title max_marks due_date')
+      .sort({ submitted_at: -1 });
+    
+    res.json(submissions);
+  } catch (error) {
+    console.error('Error fetching submissions:', error);
+    res.status(500).json({ error: 'Failed to fetch submissions' });
+  }
+});
+
+// Grade a submission
+app.put('/api/teacher/submissions/:submissionId/grade', verifyTeacherToken, async (req, res) => {
+  try {
+    const teacherId = req.user.userId;
+    const submissionId = req.params.submissionId;
+    const { grade, feedback } = req.body;
+    
+    const submission = await Submission.findById(submissionId)
+      .populate('assignment');
+    
+    if (!submission) {
+      return res.status(404).json({ error: 'Submission not found' });
+    }
+    
+    // Verify teacher owns the assignment
+    const assignment = await Assignment.findOne({ 
+      _id: submission.assignment._id, 
+      teacher: teacherId 
+    });
+    
+    if (!assignment) {
+      return res.status(404).json({ error: 'You are not authorized to grade this submission' });
+    }
+    
+    // Update submission
+    submission.grade = parseInt(grade);
+    submission.feedback = feedback || '';
+    submission.graded_by = teacherId;
+    submission.graded_at = new Date();
+    await submission.save();
+    
+    // Create/update grade record for leaderboard
+    const percentage = (parseInt(grade) / assignment.max_marks) * 100;
+    await Grade.findOneAndUpdate(
+      { 
+        student: submission.student, 
+        course: submission.course, 
+        assignment: submission.assignment._id 
+      },
+      {
+        student: submission.student,
+        course: submission.course,
+        assignment: submission.assignment._id,
+        marks_obtained: parseInt(grade),
+        max_marks: assignment.max_marks,
+        percentage: percentage,
+        graded_at: new Date()
+      },
+      { upsert: true, new: true }
+    );
+    
+    const updatedSubmission = await Submission.findById(submissionId)
+      .populate('student', 'name email')
+      .populate('assignment', 'title max_marks');
+    
+    res.json(updatedSubmission);
+  } catch (error) {
+    console.error('Error grading submission:', error);
+    res.status(500).json({ error: 'Failed to grade submission' });
+  }
+});
+
+// ========== ATTENDANCE MANAGEMENT ==========
+
+// Get attendance for a course
+app.get('/api/teacher/courses/:courseId/attendance', verifyTeacherToken, async (req, res) => {
+  try {
+    const teacherId = req.user.userId;
+    const courseId = req.params.courseId;
+    const { date } = req.query;
+    
+    // Verify teacher is mentoring this course
+    const course = await Course.findOne({ 
+      _id: courseId, 
+      mentor: teacherId 
+    });
+    
+    if (!course) {
+      return res.status(404).json({ error: 'Course not found or you are not mentoring this course' });
+    }
+    
+    let query = { course: courseId, teacher: teacherId };
+    if (date) {
+      const startDate = new Date(date);
+      const endDate = new Date(date);
+      endDate.setDate(endDate.getDate() + 1);
+      query.date = { $gte: startDate, $lt: endDate };
+    }
+    
+    const attendance = await Attendance.find(query)
+      .populate('student', 'name email')
+      .populate('course', 'course_name')
+      .sort({ date: -1 });
+    
+    res.json(attendance);
+  } catch (error) {
+    console.error('Error fetching attendance:', error);
+    res.status(500).json({ error: 'Failed to fetch attendance' });
+  }
+});
+
+// Mark attendance for a course
+app.post('/api/teacher/courses/:courseId/attendance', verifyTeacherToken, async (req, res) => {
+  try {
+    const teacherId = req.user.userId;
+    const courseId = req.params.courseId;
+    const { date, attendanceData } = req.body; // attendanceData: [{studentId, status, notes}]
+    
+    // Verify teacher is mentoring this course
+    const course = await Course.findOne({ 
+      _id: courseId, 
+      mentor: teacherId 
+    });
+    
+    if (!course) {
+      return res.status(404).json({ error: 'Course not found or you are not mentoring this course' });
+    }
+    
+    // Delete existing attendance for this date
+    await Attendance.deleteMany({ 
+      course: courseId, 
+      date: { 
+        $gte: new Date(date), 
+        $lt: new Date(new Date(date).getTime() + 24 * 60 * 60 * 1000) 
+      } 
+    });
+    
+    // Create new attendance records
+    const attendanceRecords = attendanceData.map(record => ({
+      course: courseId,
+      student: record.studentId,
+      teacher: teacherId,
+      date: new Date(date),
+      status: record.status,
+      notes: record.notes || ''
+    }));
+    
+    const savedAttendance = await Attendance.insertMany(attendanceRecords);
+    const populatedAttendance = await Attendance.find({ 
+      _id: { $in: savedAttendance.map(record => record._id) } 
+    }).populate('student', 'name email');
+    
+    res.status(201).json(populatedAttendance);
+  } catch (error) {
+    console.error('Error marking attendance:', error);
+    res.status(500).json({ error: 'Failed to mark attendance' });
+  }
+});
+
+// ========== LEADERBOARD ==========
+
+// Get leaderboard for a course
+app.get('/api/teacher/courses/:courseId/leaderboard', verifyTeacherToken, async (req, res) => {
+  try {
+    const teacherId = req.user.userId;
+    const courseId = req.params.courseId;
+    
+    // Verify teacher is mentoring this course
+    const course = await Course.findOne({ 
+      _id: courseId, 
+      mentor: teacherId 
+    });
+    
+    if (!course) {
+      return res.status(404).json({ error: 'Course not found or you are not mentoring this course' });
+    }
+    
+    // Get all grades for this course
+    const grades = await Grade.find({ course: courseId })
+      .populate('student', 'name email')
+      .populate('assignment', 'title type');
+    
+    // Calculate average percentage for each student
+    const studentStats = {};
+    grades.forEach(grade => {
+      const studentId = grade.student._id.toString();
+      if (!studentStats[studentId]) {
+        studentStats[studentId] = {
+          student: grade.student,
+          totalMarks: 0,
+          maxMarks: 0,
+          assignmentCount: 0,
+          assignments: []
+        };
+      }
+      studentStats[studentId].totalMarks += grade.marks_obtained;
+      studentStats[studentId].maxMarks += grade.max_marks;
+      studentStats[studentId].assignmentCount++;
+      studentStats[studentId].assignments.push({
+        assignment: grade.assignment,
+        marks: grade.marks_obtained,
+        maxMarks: grade.max_marks,
+        percentage: grade.percentage
+      });
+    });
+    
+    // Calculate average percentage and sort
+    const leaderboard = Object.values(studentStats).map(stats => ({
+      student: stats.student,
+      totalMarks: stats.totalMarks,
+      maxMarks: stats.maxMarks,
+      averagePercentage: stats.maxMarks > 0 ? (stats.totalMarks / stats.maxMarks) * 100 : 0,
+      assignmentCount: stats.assignmentCount,
+      assignments: stats.assignments
+    })).sort((a, b) => b.averagePercentage - a.averagePercentage);
+    
+    res.json({
+      course: {
+        _id: course._id,
+        course_name: course.course_name
+      },
+      leaderboard
+    });
+  } catch (error) {
+    console.error('Error fetching leaderboard:', error);
+    res.status(500).json({ error: 'Failed to fetch leaderboard' });
   }
 });
 
