@@ -8,6 +8,7 @@ import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
+import nodemailer from 'nodemailer';
 
 const app = express();
 
@@ -33,6 +34,20 @@ const upload = multer({
 
 const MONGO_URI = process.env.test;
 const JWT_SECRET = process.env.JWT_SECRET || 'TOKENS';
+
+// Email configuration
+const EMAIL_USER = process.env.mail;
+const EMAIL_PASS = process.env.mail_pass; // Using the mail environment variable you mentioned
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@example.com';
+
+// Create nodemailer transporter
+const transporter = nodemailer.createTransport({
+  service: 'gmail',
+  auth: {
+    user: EMAIL_USER,
+    pass: EMAIL_PASS
+  }
+});
 
 // Explicit check for the URI to provide a clearer error message
 if (!MONGO_URI) {
@@ -140,6 +155,17 @@ const gradeSchema = new mongoose.Schema({
     percentage: { type: Number, required: true },
     graded_at: { type: Date, default: Date.now }
   }, { collection: 'grades' });
+
+// Course Join Request Schema
+const joinRequestSchema = new mongoose.Schema({
+    student: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    course: { type: mongoose.Schema.Types.ObjectId, ref: 'Course', required: true },
+    status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+    requested_at: { type: Date, default: Date.now },
+    processed_at: { type: Date, default: null },
+    processed_by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    notes: { type: String, default: '' }
+  }, { collection: 'join_requests' });
   
   // Define the Models
 const User = mongoose.model('User', userSchema);
@@ -148,6 +174,7 @@ const Assignment = mongoose.model('Assignment', assignmentSchema);
 const Submission = mongoose.model('Submission', submissionSchema);
 const Attendance = mongoose.model('Attendance', attendanceSchema);
 const Grade = mongoose.model('Grade', gradeSchema);
+const JoinRequest = mongoose.model('JoinRequest', joinRequestSchema);
 
 // Middleware for admin token verification
 const verifyAdminToken = (req, res, next) => {
@@ -195,6 +222,35 @@ const verifyTeacherToken = (req, res, next) => {
     if (decoded.role !== 'T') {
       return res.status(403).json({ 
         error: 'Access denied. Teacher privileges required.' 
+      });
+    }
+    
+    req.user = decoded;
+    next();
+  } catch (error) {
+    res.status(401).json({ 
+      error: 'Invalid token.' 
+    });
+  }
+};
+
+// Middleware for student token verification
+const verifyStudentToken = (req, res, next) => {
+  const token = req.header('Authorization')?.replace('Bearer ', '');
+  
+  if (!token) {
+    return res.status(401).json({ 
+      error: 'Access denied. No token provided.' 
+    });
+  }
+
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    
+    // Check if the user is a student
+    if (decoded.role !== 'S') {
+      return res.status(403).json({ 
+        error: 'Access denied. Student privileges required.' 
       });
     }
     
@@ -1254,6 +1310,326 @@ app.get('/api/teacher/courses/:courseId/leaderboard', verifyTeacherToken, async 
   } catch (error) {
     console.error('Error fetching leaderboard:', error);
     res.status(500).json({ error: 'Failed to fetch leaderboard' });
+  }
+});
+
+// ========== STUDENT API ENDPOINTS ==========
+
+// Get all available courses for students to browse
+app.get('/api/student/courses', verifyStudentToken, async (req, res) => {
+  try {
+    const courses = await Course.find({ is_active: true })
+      .populate('mentor', 'name email')
+      .populate('students', 'name email')
+      .sort({ created_at: -1 });
+    
+    res.json(courses);
+  } catch (error) {
+    console.error('Error fetching courses:', error);
+    res.status(500).json({ error: 'Failed to fetch courses' });
+  }
+});
+
+// Get course details by ID
+app.get('/api/student/courses/:courseId', verifyStudentToken, async (req, res) => {
+  try {
+    const course = await Course.findById(req.params.courseId)
+      .populate('mentor', 'name email')
+      .populate('students', 'name email');
+    
+    if (!course) {
+      return res.status(404).json({ error: 'Course not found' });
+    }
+    
+    res.json(course);
+  } catch (error) {
+    console.error('Error fetching course details:', error);
+    res.status(500).json({ error: 'Failed to fetch course details' });
+  }
+});
+
+// Request to join a course
+app.post('/api/student/courses/:courseId/join', verifyStudentToken, async (req, res) => {
+  try {
+    const studentId = req.user.userId;
+    const courseId = req.params.courseId;
+    
+    // Check if course exists
+    const course = await Course.findById(courseId);
+    if (!course) {
+      return res.status(404).json({ error: 'Course not found' });
+    }
+    
+    // Check if student is already enrolled
+    if (course.students.includes(studentId)) {
+      return res.status(400).json({ error: 'You are already enrolled in this course' });
+    }
+    
+    // Check if there's already a pending request
+    const existingRequest = await JoinRequest.findOne({
+      student: studentId,
+      course: courseId,
+      status: 'pending'
+    });
+    
+    if (existingRequest) {
+      return res.status(400).json({ error: 'You already have a pending request for this course' });
+    }
+    
+    // Create join request
+    const joinRequest = new JoinRequest({
+      student: studentId,
+      course: courseId
+    });
+    
+    await joinRequest.save();
+    
+    // Get student and course details for email
+    const student = await User.findById(studentId);
+    const populatedCourse = await Course.findById(courseId).populate('mentor', 'name email');
+    
+    // Send email to admin
+    const mailOptions = {
+      from: EMAIL_USER,
+      to: ADMIN_EMAIL,
+      subject: `New Course Join Request - ${populatedCourse.course_name}`,
+      html: `
+        <h2>New Course Join Request</h2>
+        <p><strong>Student:</strong> ${student.name} (${student.email})</p>
+        <p><strong>Course:</strong> ${populatedCourse.course_name}</p>
+        <p><strong>Course Description:</strong> ${populatedCourse.description}</p>
+        <p><strong>Course Duration:</strong> ${populatedCourse.time_period}</p>
+        <p><strong>Course Price:</strong> $${populatedCourse.price}</p>
+        <p><strong>Course Mentor:</strong> ${populatedCourse.mentor.map(m => m.name).join(', ')}</p>
+        <p><strong>Requested At:</strong> ${new Date().toLocaleString()}</p>
+        <p><strong>Student ID:</strong> ${studentId}</p>
+        <p><strong>Course ID:</strong> ${courseId}</p>
+        <br>
+        <p>Please review this request in the admin dashboard.</p>
+      `
+    };
+    
+    try {
+      await transporter.sendMail(mailOptions);
+      console.log('Join request email sent successfully');
+    } catch (emailError) {
+      console.error('Error sending email:', emailError);
+      // Don't fail the request if email fails
+    }
+    
+    res.status(201).json({
+      message: 'Join request submitted successfully. An email has been sent to the admin.',
+      request: joinRequest
+    });
+    
+  } catch (error) {
+    console.error('Error creating join request:', error);
+    res.status(500).json({ error: 'Failed to create join request' });
+  }
+});
+
+// Get student's enrolled courses
+app.get('/api/student/my-courses', verifyStudentToken, async (req, res) => {
+  try {
+    const studentId = req.user.userId;
+    
+    const courses = await Course.find({ students: studentId })
+      .populate('mentor', 'name email')
+      .populate('students', 'name email')
+      .sort({ created_at: -1 });
+    
+    res.json(courses);
+  } catch (error) {
+    console.error('Error fetching student courses:', error);
+    res.status(500).json({ error: 'Failed to fetch student courses' });
+  }
+});
+
+// Get assignments for student's enrolled courses
+app.get('/api/student/assignments', verifyStudentToken, async (req, res) => {
+  try {
+    const studentId = req.user.userId;
+    const { courseId } = req.query;
+    
+    // Get student's enrolled courses
+    const studentCourses = await Course.find({ students: studentId });
+    const courseIds = studentCourses.map(course => course._id);
+    
+    let query = { course: { $in: courseIds }, is_active: true };
+    if (courseId) {
+      query.course = courseId;
+    }
+    
+    const assignments = await Assignment.find(query)
+      .populate('course', 'course_name')
+      .populate('teacher', 'name email')
+      .sort({ due_date: 1 });
+    
+    res.json(assignments);
+  } catch (error) {
+    console.error('Error fetching student assignments:', error);
+    res.status(500).json({ error: 'Failed to fetch assignments' });
+  }
+});
+
+// Get assignment details
+app.get('/api/student/assignments/:assignmentId', verifyStudentToken, async (req, res) => {
+  try {
+    const studentId = req.user.userId;
+    const assignmentId = req.params.assignmentId;
+    
+    const assignment = await Assignment.findById(assignmentId)
+      .populate('course', 'course_name')
+      .populate('teacher', 'name email');
+    
+    if (!assignment) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    
+    // Check if student is enrolled in the course
+    const course = await Course.findOne({ 
+      _id: assignment.course._id, 
+      students: studentId 
+    });
+    
+    if (!course) {
+      return res.status(403).json({ error: 'You are not enrolled in this course' });
+    }
+    
+    // Check if student has already submitted
+    const existingSubmission = await Submission.findOne({
+      assignment: assignmentId,
+      student: studentId
+    });
+    
+    res.json({
+      assignment,
+      hasSubmitted: !!existingSubmission,
+      submission: existingSubmission
+    });
+    
+  } catch (error) {
+    console.error('Error fetching assignment details:', error);
+    res.status(500).json({ error: 'Failed to fetch assignment details' });
+  }
+});
+
+// Submit assignment
+app.post('/api/student/assignments/:assignmentId/submit', verifyStudentToken, async (req, res) => {
+  try {
+    const studentId = req.user.userId;
+    const assignmentId = req.params.assignmentId;
+    const { content } = req.body;
+    
+    const assignment = await Assignment.findById(assignmentId);
+    if (!assignment) {
+      return res.status(404).json({ error: 'Assignment not found' });
+    }
+    
+    // Check if student is enrolled in the course
+    const course = await Course.findOne({ 
+      _id: assignment.course, 
+      students: studentId 
+    });
+    
+    if (!course) {
+      return res.status(403).json({ error: 'You are not enrolled in this course' });
+    }
+    
+    // Check if already submitted
+    const existingSubmission = await Submission.findOne({
+      assignment: assignmentId,
+      student: studentId
+    });
+    
+    if (existingSubmission) {
+      return res.status(400).json({ error: 'You have already submitted this assignment' });
+    }
+    
+    // Check if due date has passed
+    const now = new Date();
+    const isLate = now > assignment.due_date;
+    
+    const submission = new Submission({
+      assignment: assignmentId,
+      student: studentId,
+      course: assignment.course,
+      content,
+      is_late: isLate
+    });
+    
+    await submission.save();
+    
+    const populatedSubmission = await Submission.findById(submission._id)
+      .populate('assignment', 'title due_date max_marks')
+      .populate('course', 'course_name');
+    
+    res.status(201).json({
+      message: isLate ? 'Assignment submitted successfully (Late submission)' : 'Assignment submitted successfully',
+      submission: populatedSubmission
+    });
+    
+  } catch (error) {
+    console.error('Error submitting assignment:', error);
+    res.status(500).json({ error: 'Failed to submit assignment' });
+  }
+});
+
+// Get student's grades
+app.get('/api/student/grades', verifyStudentToken, async (req, res) => {
+  try {
+    const studentId = req.user.userId;
+    const { courseId } = req.query;
+    
+    // Get student's enrolled courses
+    const studentCourses = await Course.find({ students: studentId });
+    const courseIds = studentCourses.map(course => course._id);
+    
+    let query = { student: studentId };
+    if (courseId) {
+      query.course = courseId;
+    } else {
+      query.course = { $in: courseIds };
+    }
+    
+    const grades = await Grade.find(query)
+      .populate('course', 'course_name')
+      .populate('assignment', 'title type')
+      .sort({ graded_at: -1 });
+    
+    res.json(grades);
+  } catch (error) {
+    console.error('Error fetching student grades:', error);
+    res.status(500).json({ error: 'Failed to fetch grades' });
+  }
+});
+
+// Get student's submissions
+app.get('/api/student/submissions', verifyStudentToken, async (req, res) => {
+  try {
+    const studentId = req.user.userId;
+    const { courseId } = req.query;
+    
+    // Get student's enrolled courses
+    const studentCourses = await Course.find({ students: studentId });
+    const courseIds = studentCourses.map(course => course._id);
+    
+    let query = { student: studentId };
+    if (courseId) {
+      query.course = courseId;
+    } else {
+      query.course = { $in: courseIds };
+    }
+    
+    const submissions = await Submission.find(query)
+      .populate('assignment', 'title type due_date max_marks')
+      .populate('course', 'course_name')
+      .sort({ submitted_at: -1 });
+    
+    res.json(submissions);
+  } catch (error) {
+    console.error('Error fetching student submissions:', error);
+    res.status(500).json({ error: 'Failed to fetch submissions' });
   }
 });
 
